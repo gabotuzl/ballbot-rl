@@ -1,0 +1,66 @@
+<mujoco>
+    <option timestep="0.001" integrator="implicitfast" cone="elliptic" impratio="1"/>
+
+    <asset>
+        <texture name="checker"
+             type="2d"
+             builtin="checker"
+             rgb1="0.2 0.2 0.2"
+             rgb2="0.8 0.8 0.8"
+             width="512"
+             height="512"/>
+
+        <material name="grid" texture='checker' texrepeat="8 8"/>
+    </asset>
+
+    <visual>
+        <map force="0.035"/>
+        <scale contactwidth="0.02" contactheight="0.01" forcewidth="0.1"/>
+    </visual>
+
+
+    <worldbody>
+        <geom name="floor" type="plane" size="1 1 0.01" material="grid" solref="0.01 1"/>
+        <light pos="0 0 0.6"/>
+        <camera pos="0.1 0 0.1"/>
+
+
+        <body name='pole' pos='0 0 0.032'>
+            <inertial pos="0 0 0.08" mass="0.15" diaginertia="1.2e-3 1.2e-3 2.4e-4"/>
+            <freejoint name='root'/>
+            <geom type="capsule" name='pole_geom' size="0.01" fromto="0 0 0.01  0 0 0.29" mass='0.15'/>
+
+            <body name="ball" pos="0 0 0">
+                <joint type='ball' name='drive' pos='0 0 0'/>
+                <geom name="ball_geom" type="sphere" size="0.032" condim="6" friction="1.0 0.005 0.0005" mass="0.145" rgba="0.8 0.2 0.5 1" solref="0.01 1"/>
+            </body>
+
+            <site name="imu" pos="0 0 0.06" size="0.005"/>
+        </body>
+
+        
+    </worldbody>
+
+    <contact>
+        <pair geom1="ball_geom" geom2="floor"
+            condim="6"
+            friction="1.0 1.0 0.005 0.0005 0.0005"
+            solref="0.01 1"/>
+
+        <pair geom1="pole_geom" geom2="floor" condim="3" solref="0.02 1" friction="0.8 0.8 0.005 0.0001 0.0001"/>
+    </contact>
+
+    <actuator>
+        <motor name="motor_x" joint='drive' gear='1 0 0' ctrlrange="-0.065 0.065" armature="1e-4"/> <!-- roll -->
+        <motor name="motor_y" joint='drive' gear='0 1 0' ctrlrange="-0.065 0.065" armature="1e-4"/> <!-- pitch -->
+        <motor name="motor_z" joint='drive' gear='0 0 1' ctrlrange="-0.065 0.065" armature="1e-4"/> <!-- yaw -->
+    </actuator>
+
+    <sensor>
+        <framequat name="imu_quat" objtype="site" objname="imu"/>
+        <gyro name="imu_gyro" site="imu"/>
+        <accelerometer name="imu_acc" site="imu"/>
+        <ballangvel name="ball_angvel" joint="drive"/>
+    </sensor>
+
+</mujoco>

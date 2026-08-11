@@ -1,0 +1,72 @@
+NOTES FOR BALLBOT:
+
+CONSIDERATIONS:
+Variations of friction on training:
+slide:    0.6 – 1.2      (covers floor types you might actually run on)
+torsion:  0.002 – 0.010  (patch radius uncertainty, both directions)
+roll:     0.0002 – 0.001 (factor of 2 either side of your nominal)
+
+To set friction, use a contact pair between ball and floor
+
+The actuation in simulation will be with an ideal joint that applies 3 torques. To account for real-world effects, add:
+- ctrlrange clamp to be varied
+- first-order lag on commanded torques
+- additive torque noise
+- small dead zone
+- frictionloss/damping on the drive joint
+
+The ball spins w.r.t. the pole's body frame, and the tree inversion must be done when hardware comes in the pic.
+Because moving east to correct an eastward lean means rotating the torques to the chassis frame.
+
+VARIATION OF VALUES:
+- CoM Height (+- 20-30%)
+- CoM X/Y (+- 5mm in a random direction (not a 5mm square), constant torque bias and breaks symmetry)
+- Total Mass (+- 15%, can be estimated well)
+- Izz (+- 40% sets yaw response)
+- Ixx=Iyy (+- 30% Tipping dynamics, consider breaking Ixx=Iyy symmetry once things work)
+- IMU Height (+- 5mm)
+- Floor properties (friction[1] and solref to vary different floor conditions)
+- SENSOR NOISE 
+
+Armature and gear ratio must be set to the right values
+
+Using the 38mm omniwheels, the chosen N20 dc motor, and the optical flow sensor, some considerations to take:
+omniwheels: https://ca.robotshop.com/products/nexus-38mm-plastic-omni-wheel
+motors: https://www.amazon.ca/gp/product/B0B8D9NVY8/ref=ox_sc_act_title_1?smid=A1SQM931XW4V3Z&psc=1
+optical flow sensor: NA
+- ball velocity obs is flow-derived, relative to chassis. Should mount off axis so yaw is observable
+- dc motor gearbox has 1-3 degree backlash (deadzone + hysteresis on ctrl)
+- torque-speed drop (velocity dependent clamp or drive-joint clamping)
+- flow sensor quantitization, lag and dropout (observation noise, not plant noise)
+
+**PHASE 0**:
+- MuJoCo's default contact (pyramidal cone, impratio=1) delivers 68% of the rolling friction. cone=elliptic fixes this well.
+- friction[1] at 0.02 is a 63ms yaw brake. The floor erases heading faster than a 200 Hz controller can respond. At 0.005 it's 250ms and is controllable
+- Confusion stemmed from: sampling a stopped ball, fitting a flat tail, etc. Basically look at trace instead of reduced stats
+- Contacts: explicit <pair> for ball↔floor (condim=6, friction="1.0 1.0 0.005 0.0005 0.0005", solref="0.01 1") and pole↔floor (condim=3, solref="0.02 1", softer for graceful crashes). cone="elliptic", impratio=1.
+- Pole: explicit <inertial>: mass 0.30, COM 0.08, diaginertia ≈ 1.5e-3 1.5e-3 2.5e-4. Geoms contribute no mass.
+- Actuators: three motors, gear = the three axes, ctrlrange ±0.065 derived from N20 stall 40 mN·m × (32/19.05) × 1.5, derated to 65%. armature = 9e-5 from J_rotor × n².
+- Sensors: framequat, gyro, accelerometer on a site at 60 mm, plus ballangvel on the drive joint.
+
+- PD on the pitch works, kp~= 0.3-1.0. 
+- LQR using mjd_transitionFD + solve_discrete_are on a 4 state vector gave K = [-2.94, -0.28, -0.90, -0.81]. The position and velocity terms fix
+  the drift that was present with the PD controller without these terms (only tilt.)
+
+- Motors: N20 6V 500RPM metal gearbox
+- Omniwheels: 38.1mm
+- Optical flow sensor (mounted off-axis to observe yaw as well)
+- Electronics should be mounted low, near 60mm. 
+
+- Bugs: Yaw "friction failure" — logging relative velocity instead of world
+        Gyro axis z, tilt axis y, motor axis x: three different axes in one loop
+        Impulses applied through ctrl were being clipped by ctrlrange, so tq=0.08 and tq=0.32 were identical
+        mjd_transitionFD returned identity because the model was in free fall — reset state isn't an equilibrium
+        Then: settling correctly, verifying it, and calling mj_resetData before linearizing anyway
+
+Design choices:
+- Optical flow sensor is immune to wheel slipping  error
+- Lacrosse ball is grippy on floor, and doesn't deform under smaller loads like a squash ball would.
+- PMW3389 Optical flow sensor (https://www.tindie.com/products/citizenjoe/pmw3389-motion-sensor/#product-description):
+    - 16-bit deltas so 200Hz polling causes no overflow on higher speeds, max tracking speed 10.2 m/s
+    - LED sensor, so the surface of the ball is a non problem
+    - 16k Max CPI which is more than enough resolution for the 10 mm/s stability region of the ball (equivalent to ~0.32 mm/s detection at 200Hz polling)
