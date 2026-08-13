@@ -38,12 +38,16 @@ model = mujoco.MjModel.from_xml_path("ball.xml")
 data = mujoco.MjData(model)
 
 
-model.dof_armature[6:9] = 9e-5
 mujoco.mj_resetData(model, data)
-data.joint("root").qpos[3:7] = [0.99995, 0, 0.01, 0]
+data.joint("drive").qvel[:] = [1.0, 0.0, 0.0]
 mujoco.mj_forward(model, data)
-for i in range(5000):
-    mujoco.mj_step(model, data)
-print(data.time, data.joint("root").qpos[3:7], data.qvel[:6])
+print("baseline:", data.joint("drive").qvel)
 
-sim_viewer(model, data)
+# now spin the ball 90° about its own z, leave qvel alone
+q = np.zeros(4)
+mujoco.mju_axisAngle2Quat(q, np.array([0.,0.,1.]), np.pi/2)
+data.joint("drive").qpos[:] = q
+mujoco.mj_forward(model, data)
+print("ball rotated:", data.joint("drive").qvel)
+
+# sim_viewer(model, data)
