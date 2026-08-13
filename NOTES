@@ -70,3 +70,6 @@ Design choices:
     - 16-bit deltas so 200Hz polling causes no overflow on higher speeds, max tracking speed 10.2 m/s
     - LED sensor, so the surface of the ball is a non problem
     - 16k Max CPI which is more than enough resolution for the 10 mm/s stability region of the ball (equivalent to ~0.32 mm/s detection at 200Hz polling)
+- Reward structure on environment
+    - exp(-k * e^2) because gives a smooth increase in reward as error is smaller, as well as gives a smooth basin near 0 so that reward is not noisy when approacching maximum reward=1.
+    

@@ -2,3 +2,4 @@ mujoco
 numpy
 matplotlib
 scipy
+ahrs
