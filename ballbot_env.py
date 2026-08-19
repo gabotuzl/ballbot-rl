@@ -40,6 +40,10 @@ class ballbot_env(Env):
         self.push_steps_counter = 0
         self.steps_until_push = 200 # Initial 1s before getting the first push/shove, will be random afterwards
         self.steps_until_resample = 400 # Initial 2s before resampling target, will be random afterwards
+        self.max_shove = 0.70 * ENV_PARAMS.max_lqr_shove # 70% of shove force (@ 0.4m) manageable by the LQR controller, will be used for disturbing the system
+        self.shove_length = ENV_PARAMS.shove_length
+        self.pole_id = model.body("pole").id # used for the shove application
+
         self.eval_mode = eval_mode
         self.n_substeps = int(round((1.0/ENV_PARAMS.poll_frequency) / self.model.opt.timestep))
         assert abs(self.n_substeps * self.model.opt.timestep - 1.0/ENV_PARAMS.poll_frequency) < 1e-9
@@ -74,7 +78,7 @@ class ballbot_env(Env):
         s = self.model.sensor(sensor_name)
         return self.data.sensordata[s.adr[0] : s.adr[0] + s.dim[0]]
 
-    def _get_normalized_obs(self, g_body, gyro, deltas, action, desired_velocities):
+    def _get_normalized_obs(self, g_body, gyro, action, desired_velocities):
 
         # g_body and action are already in [-1, 1]
         # TODO run the LQR test to get normalization constants for gyro, flow
@@ -96,17 +100,16 @@ class ballbot_env(Env):
         # normalize for obs
         obs_flow = flow_meas / ENV_PARAMS.flow_scale
 
-        return np.array(g_body, action, norm_gyro, obs_flow, norm_desired_velocities)
+        return np.concatenate(g_body, action, norm_gyro, obs_flow, norm_desired_velocities)
 
     def _get_state(self):
-
-        gyro = self._sensor_data("imu_gyro") # TODO verify units in radians for gyro TODO VERIFY gyro bias in real IMU 
+        # Reading gyro and accelerometer
+        gyro = self._sensor_data("imu_gyro") 
         acc = self._sensor_data("imu_acc")
 
+        # Sensor fusion to get gravity attitude
         self.q = self.mahony.updateIMU(self.q, gyr=gyro, acc=acc)
         g_body = - q2R(self.q)[2,:] # Takes the rotation vector of the Z axis, which tells orientation of the pole (bounded in [-1, 1], also unitless so no normalization)
-        # deltas = 
-
 
         self.diverged = not np.isfinite(self.data.qpos).all() \
         or not np.isfinite(self.data.qvel).all() \
@@ -117,10 +120,8 @@ class ballbot_env(Env):
         self.fell = cos_tilt < np.cos(ENV_PARAMS.max_tilt)
 
         # TODO add noise in observations
-        # TODO add deltas in the MJCF sensors
-        # TODO add normalization for observations
 
-        normalized_obs = self._get_normalized_obs(g_body, gyro, deltas, self.action, self.desired_velocities)
+        normalized_obs = self._get_normalized_obs(g_body, gyro, self.action, self.desired_velocities)
 
         return normalized_obs
     
@@ -154,6 +155,7 @@ class ballbot_env(Env):
     def _randomize_dynamics(self):
         # TODO build this
         # mass, CoM, inertia, friction, motor gain, latency, sensor noise, torque_scaling, gyro bias residual (10# of raw bias)
+        # make sure that it is sampled from stored nominals, instead of current values. To avoid drifting
         """
         - CoM Height (+- 20-30%)
         - CoM X/Y (+- 5mm in a random direction (not a 5mm square), constant torque bias and breaks symmetry)
@@ -177,6 +179,13 @@ class ballbot_env(Env):
         else: 
             self.desired_velocities = np.zeros(3)
 
+    def _sample_shove(self):
+        # Shoves the pole of the robot to introduce disturbances to the system
+        theta = self.np_random.uniform(0, 2*np.pi)
+        sampled_force = self.np_random.uniform(0, self.max_shove)
+
+        return sampled_force
+
     def step(self, action):
         self.action = action
         self.scaled_action = action * ENV_PARAMS.torque_scaling # TODO find the right scaling for torque, since action is [-1, 1]
@@ -184,6 +193,16 @@ class ballbot_env(Env):
 
         for _ in range(self.n_substeps): 
             mujoco.mj_step(self.model, self.data)
+            
+            # Applies the push/shove torque on the robot's pole
+            if self.push_steps_counter >= self.push_steps and self.eval_mode == False:
+                Rp = self.data.body("pole").xmat.reshape(3, 3)
+                r  = Rp[:, 2] * self.shove_length
+
+                # data.xfrc_applied[pole_id, :3] = push
+                self.data.xfrc_applied[self.pole_id, 3:] = np.cross(r, self.push_force)
+                self.push_steps_counter += 1
+                info['shoved'] = True
 
         self.state = self._get_state()
 
@@ -202,12 +221,6 @@ class ballbot_env(Env):
         self.resample_steps += 1
         self.steps_until_push -= 1
 
-        # Applies the push/shove force on the robot's pole
-        if self.push_steps_counter >= self.push_steps and self.eval_mode == False:
-            self.data.body('pole').xfrc_applied[0:3] = self.push_force
-            self.push_steps_counter -= 1
-            info['pushed'] = True
-
         # Resampling the target velocities to simulate change of direction by user
         if self.resample_steps >= self.steps_until_resample and self.eval_mode == False:
             self._target_sample()
@@ -217,7 +230,7 @@ class ballbot_env(Env):
 
         # Simulating a push/shove of the robot, better robustness
         if self.steps_until_push <= 0 and self.eval_mode == False:
-            self.push_force = _sample_force() # TODO set this up, test LQR to see what it can recover from, then set 70% of that, apply force & torque
+            self.push_force = _sample_shove() 
             self.push_steps = self.np_random.integers(4, 20)            # 20-100 ms
             self.steps_until_push = self.np_random.integers(200, 800)   # 1-4 s
             self.push_steps_counter = 0
@@ -257,8 +270,7 @@ class ballbot_env(Env):
             mujoco.mju_axisAngle2Quat(q, axis, theta)
             self.data.joint('root').qpos[3:7] = q
 
-            # TODO Set the system parameters (mass, CoM, inertia, friction, motor gain, latency, sensor noise, torque_scaling, gyro bias residual (10# of raw bias))
-            # make sure that it is sampled from stored nominals, instead of current values. To avoid drifting
+            # Randomizing the system's parameters to increase robustness
             self._randomize_dynamics()
 
         self.action = np.zeros(3)

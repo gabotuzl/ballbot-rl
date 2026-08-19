@@ -70,6 +70,25 @@ Design choices:
     - 16-bit deltas so 200Hz polling causes no overflow on higher speeds, max tracking speed 10.2 m/s
     - LED sensor, so the surface of the ball is a non problem
     - 16k Max CPI which is more than enough resolution for the 10 mm/s stability region of the ball (equivalent to ~0.32 mm/s detection at 200Hz polling)
+- DRV8871 H-Bridge for motor drivers: cheap, they work and they are small (https://www.amazon.ca/DRV8871-H-Bridge-Controller-Control-DC6-5-45V/dp/B08VGMYTTT)
+- 2S LiPo Battery 1100 mAh (https://www.amazon.ca/gp/product/B0C3CMB1XS/) enough power for 1 hour more or less, which is more than fine
+- MP1584 buck converter to feed 5V to the teensy (https://www.amazon.ca/Podazz-MP1584EN-Step-Down-Module-Voltage/dp/B0DRNMNNCP/)
+- 3 100uF capacitors, 25V. Soldered across each driver's VM and GND pins. This is to provide the fast current transient when switching motor directions
+
 - Reward structure on environment
     - exp(-k * e^2) because gives a smooth increase in reward as error is smaller, as well as gives a smooth basin near 0 so that reward is not noisy when approacching maximum reward=1.
     
+
+
+Materials list:
+Teensy 4.1, no pins
+3 × DRV8876 (done)
+2 × PMW3389 (done)
+1 × BMI270 (SparkFun Qwiic breakout, wired SPI) (done)
+1 × lacrosse ball, patterned (done)
+3 × 38.1 mm omniwheels (done)
+3 × N20 500 rpm (done)
+1 × 2S 1100 mAh LiPo (done)
+1 × MP1584 buck 
+3 × 100 µF 25 V electrolytics (+ 0.1 µF ceramics)
+3D-printed chassis, ≤30 cm
