@@ -51,9 +51,9 @@
     </contact>
 
     <actuator>
-        <motor name="motor_x" joint='drive' gear='1 0 0' ctrlrange="-0.065 0.065" armature="1e-4"/> <!-- roll -->
-        <motor name="motor_y" joint='drive' gear='0 1 0' ctrlrange="-0.065 0.065" armature="1e-4"/> <!-- pitch -->
-        <motor name="motor_z" joint='drive' gear='0 0 1' ctrlrange="-0.065 0.065" armature="1e-4"/> <!-- yaw -->
+        <motor name="motor_x" jointinparent='drive' gear='1 0 0' ctrlrange="-0.065 0.065" armature="1e-4"/> <!-- roll -->
+        <motor name="motor_y" jointinparent='drive' gear='0 1 0' ctrlrange="-0.065 0.065" armature="1e-4"/> <!-- pitch -->
+        <motor name="motor_z" jointinparent='drive' gear='0 0 1' ctrlrange="-0.065 0.065" armature="1e-4"/> <!-- yaw -->
     </actuator>
 
     <sensor>

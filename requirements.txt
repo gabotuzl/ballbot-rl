@@ -1,5 +1,8 @@
 mujoco
+gymnasium
+tqdm
 numpy
 matplotlib
 scipy
 ahrs
+pandas

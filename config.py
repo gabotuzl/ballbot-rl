@@ -19,6 +19,9 @@ def _rot_z(theta: float) -> np.ndarray:
 @dataclass(frozen=True)
 class EnvConfig:
 
+    model_tolerance = 1e-12
+    model_iterations = 200
+
     # Observation history
     frame_stack: ClassVar[int] = 5
     vx_max: ClassVar[float] = 0.2

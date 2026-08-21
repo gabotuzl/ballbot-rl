@@ -65,11 +65,15 @@ def lqr_controller():
             while v.is_running():
                 wall = time.time()
 
-                x_vec, wz = x_reduced(model, data)
-                u = -K @ x_vec                                  # [tau_y, tau_x] in WORLD
+                x, wz = x_reduced(model, data)
+                u = -K @ x                                  # [tau_y, tau_x] in world
 
-                tau_world = np.array([u[1], u[0], 0.01 * wz])         # [tau_x, tau_y, tau_z]
-                data.ctrl[:3] = data.cdof[6:9, :3] @ tau_world  # Rotating the controller's torques (tau_world) to the drive joint's frame
+                psi = np.arctan2(R[1, 0], R[0, 0])
+                c, s = np.cos(psi), np.sin(psi)
+                tau_world = np.array([u[1], u[0]])          # tau_x, tau_y
+                tau_pole  = np.array([ c*tau_world[0] + s*tau_world[1],
+                                    -s*tau_world[0] + c*tau_world[1]])
+                data.ctrl[0], data.ctrl[1] = tau_pole
 
                 
                 for _ in range(5):

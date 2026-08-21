@@ -5,49 +5,55 @@ import numpy as np
 import time
 from scipy.linalg import solve_discrete_are
 from ballbot_env import ballbot_env
+from collections import defaultdict
+from tqdm import tqdm
+from config import ENV_PARAMS
+import pandas as pd
+
+from utils.stats_analyzer import stats_analysis
+
+G_BODY  = slice(0, 3)
+ACTION  = slice(3, 6)
+GYRO    = slice(6, 9)
+FLOW    = slice(9, 13)
+COMMAND = slice(13, 16)
+
+def sensor_data(model, data, sensor_name):
+    s = model.sensor(sensor_name)
+    return data.sensordata[s.adr[0] : s.adr[0] + s.dim[0]]
+
+def x_reduced(model, data):
+    R   = data.body("pole").xmat.reshape(3, 3)
+    psi = np.arctan2(R[1, 0], R[0, 0])
+    c, s = np.cos(psi), np.sin(psi)
+    Rz_T = np.array([[ c, s, 0.0],
+                     [-s, c, 0.0],
+                     [0.0, 0.0, 1.0]])          # world -> heading
+
+    zb = Rz_T @ R[:, 2]                          # tilt, heading frame
+    rx, ry = -zb[1], zb[0]
+
+    w = Rz_T @ (R @ sensor_data(model, data, "imu_gyro"))   # rates, heading frame
+    v = Rz_T @ data.joint("root").qvel[0:3]                 # vel, heading frame
+
+    return np.array([ry, w[1], v[0],
+                     rx, w[0], v[1]])
+
+def lqr_control(x, K, v_des):
+    """x from x_reduced(), v_des = [vx, vy, yaw_rate]"""
+    x_ref = np.array([0.0, 0.0, v_des[0],
+                      0.0, 0.0, v_des[1]])
+    return -K @ (x - x_ref)
 
 
-def lqr_controller():
+if __name__ == '__main__':
 
-    def yaw_of(q):
-        return 2.0 * np.arctan2(q[3], q[0])       # twist about z, q = [w,x,y,z]
+    model = mujoco.MjModel.from_xml_path("ball.xml")
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
 
-    def x_reduced(model, data):
-        R  = data.body("pole").xmat.reshape(3, 3)          # body -> world
-        zb = R[:, 2]
-        rx, ry = -zb[1], zb[0]                             # yaw-free tilt
-        w  = R @ sensor_data(model, data, "imu_gyro")      # body -> world
-        p  = data.body("pole").xpos
-        v  = data.joint("root").qvel[0:3]
-        return np.array([ry, w[1], p[0], v[0],
-                        rx, w[0], p[1], v[1]]), w[2]
-    
-    def sensor_data(model, data, sensor_name):
-        s = model.sensor(sensor_name)
-        return data.sensordata[s.adr[0] : s.adr[0] + s.dim[0]]
-
-    def run_lqr_velocity_tracking(model, data):
-
-        mujoco.mj_resetData(model, data)
-        mujoco.mj_forward(model, data)
-
-
-
-
-    env = ballbot_env()
-
-    for _ in range(1000):              # 1 s to settle onto the floor
-        mujoco.mj_step(model, data)
-
-    data.qvel[:] = 0                   # kill residual motion
-    mujoco.mj_forward(self.env.model, self.env.data)
-    print("ncon: ", data.ncon, "qfrc constraint 2: ",data.qfrc_constraint[2])   # expect 1 and ~2.89
-    print("joint q pos 3-7: ",data.joint("root").qpos[3:7])
-    print("all qacc: ",data.qacc)                       # all 18, not just [4]
-    print("qfrc bias: ",data.qfrc_bias[:6])              # gravity/Coriolis term
-    print("qacc: ", data.qacc[4])        # expect ≈ 49 * 0.002 ≈ 0.098
-    print("root joint doafdr: ",model.joint("root").dofadr, "drive joint doafdr: ",model.joint("drive").dofadr)
-    print("dof jntid: ",model.dof_jntid)          # which joint owns each DOF
+    for _ in range(1000):
+        mujoco.mj_step(model, data) # waiting for any settling
 
     model.opt.tolerance = 1e-12
     model.opt.iterations = 200
@@ -57,51 +63,146 @@ def lqr_controller():
     A = np.zeros((2*nv, 2*nv))
     B = np.zeros((2*nv, nu))
 
-    eps = 1e-6
+    eps = 1e-4
     mujoco.mjd_transitionFD(model, data, eps=eps, flg_centered=1, A=A, B=B, C=None, D=None)
 
-    print("gravity: ",model.opt.gravity)
-    print('eps: ',eps)
-    print("top left block: ",np.round(A[:6, :6], 4))          # top-left block
-    print("velocity block: ",np.round(A[9:15, 9:15], 4))      # velocity block
-    print("col 4 :", np.round(A[:, 4], 4))
-    print("col 13:", np.round(A[:, 13], 4))
-    print("B     :", np.round(B, 6))
-
     """
-    0-5   pole free joint, in tangent coords: [dx, dy, dz, drx, dry, drz]
-    6-8   drive ball joint rotation
-    9-14  pole free joint velocities
+    0-5    pole free joint, in tangent coords: [dx, dy, dz, drx, dry, drz]
+    6-8    drive ball joint rotation
+    9-14   pole free joint velocities: [vx, vy, vz, wx, wy, wz]
     15-17  drive joint velocities
     """
 
-    # Computing reduced matrices
-    idx = [4, 13, 0, 9,      # ry, wy, x, xdot   (x-z plane)
-           3, 12, 1, 10]     # rx, wx, y, ydot   (y-z plane)
-    uidx = [1, 0]            # torque about y, torque about x
+    # Velocity-tracking reduction. Position (0, 1) and yaw angle (5) are dropped:
+    # they are invariant directions that nothing else depends on, so removing them
+    # is exact, and keeping them at zero cost would break DARE detectability.
+    # idx = [4, 13, 9,     # ry, wy, vx    (x-z plane)
+    #        3, 12, 10,    # rx, wx, vy    (y-z plane)
+    #        14]           # wz            (yaw)
+    # uidx = [1, 0, 2]     # torque about y, x, z
+
+    idx  = [4, 13, 9,  3, 12, 10]
+    uidx = [1, 0]
 
     Ar = A[np.ix_(idx, idx)]
     Br = B[np.ix_(idx, uidx)]
 
-    Q = np.diag([100., 1., 10., 1.,
-                100., 1., 10., 1.])
+    print("B[vx,vy] rows:", B[[9,10], :][:, uidx])
+    print("B[ball wx,wy] rows:", B[[15,16], :][:, uidx])
+
+    # Bryson's rule: weight = 1 / (max acceptable deviation)^2
+    max_tilt_dev  = 0.20    # rad, well inside the 35 deg termination
+    max_rate_dev  = 2.0     # rad/s
+    max_vel_dev   = 0.05    # m/s, matches acceptable_lin_vel_error
+    max_yaw_dev   = 0.5     # rad/s, matches acceptable_yaw_rate_error
+    max_torque    = 0.065   # Nm, the ctrlrange
+
+    # Q = np.diag([1/max_tilt_dev**2, 1/max_rate_dev**2, 1/max_vel_dev**2,
+    #              1/max_tilt_dev**2, 1/max_rate_dev**2, 1/max_vel_dev**2,
+    #              1/max_yaw_dev**2])
+    # R = np.eye(3) / max_torque**2
+
+    Q = np.diag([100., 1., 10.,
+                100., 1., 10.])
     R = np.eye(2)
 
-    # Computing K matrix
+    # Lift the FULL system to the 200 Hz period first
     n = 5
-    Arn = np.linalg.matrix_power(Ar, n)
-    Brn = sum(np.linalg.matrix_power(Ar, i) @ Br for i in range(n))
-    P = solve_discrete_are(Arn, Brn, Q, R)
-    K = np.linalg.solve(R + Brn.T @ P @ Brn, Brn.T @ P @ Arn)   # 2x8
+    An = np.linalg.matrix_power(A, n)
+    Bn = sum(np.linalg.matrix_power(A, i) @ B for i in range(n))
 
-    print("A abs max: ", np.abs(A).max())              # ~1, not 0
-    print("eigenvals Ar5: ",np.linalg.eigvals(Arn))       # one outside unit circle
-    print("log of max abs eigenval / 0.005: ",np.log(np.abs(np.linalg.eigvals(Arn)).max()) / 0.005)   # ≈ 6.68
-    print("K: ",K)
+    S = np.diag([0.3, 1.9, 0.155,  0.3, 1.9, 0.155])   # tilt, rate, vel per plane
+    T = np.diag([0.065, 0.065])                          # torque scale
 
-    viewer_pd(model, data)
+    # Reducing
+    Arn = An[np.ix_(idx, idx)]
+    Brn = Bn[np.ix_(idx, uidx)]
+
+    Q = np.diag([100., 1., 10., 100., 1., 10.])
+    R = np.eye(2)
+
+    try:
+        P = solve_discrete_are(Arn, Brn, Q, R)
+        K = np.linalg.solve(R + Brn.T @ P @ Brn, Brn.T @ P @ Arn)
+        print("DARE ok (unscaled)")
+    except Exception as e:
+        print("unscaled DARE failed:", e)
+        # 3. Fallback: plain Riccati iteration, never fails if stabilizable
+        P = Q.copy()
+        for it in range(20000):
+            K = np.linalg.solve(R + Brn.T @ P @ Brn, Brn.T @ P @ Arn)
+            P_new = Q + Arn.T @ P @ (Arn - Brn @ K)
+            if np.abs(P_new - P).max() < 1e-10:
+                break
+            P = P_new
+        print(f"Riccati iteration converged in {it} steps")
+
+    # 4. Verify the closed loop before touching the simulator
+    Acl = Arn - Brn @ K
+    # print("closed-loop |eig|:", np.sort(np.abs(np.linalg.eigvals(Acl))))
+    # print("K:\n", np.round(K, 4))
+
+    
+    # print("A abs max: ", np.abs(A).max())
+    # print("eigenvals Ar5: ", np.linalg.eigvals(Arn))
+    # print("lambda: ", np.log(np.abs(np.linalg.eigvals(Arn)).max()) / 0.005)
+    # print("K: ", K)
+
+    env = ballbot_env(eval_mode=False)
+    episodes = 10
+
+    action = np.zeros(3)
+    stats = defaultdict(list)
+    pbar = tqdm(total=episodes * ENV_PARAMS.max_steps, desc="LQR sweep")
+    for episode in range(episodes):
+        obs, _ = env.reset()
+        done = False
+
+        saturated_count = 0
+        step_counter = 0
+        while not done:
+            x = x_reduced(env.model, env.data)
+
+            u = lqr_control(x, K, env.desired_velocities)      # [τ_y, τ_x] per uidx = [1, 0]
+            Rp = env.data.body("pole").xmat.reshape(3, 3)      # pole -> world
+            tau_world = np.array([u[1], u[0], 0.0])
+            tau_pole  = Rp.T @ tau_world
+            action[:2] = tau_pole[:2] / ENV_PARAMS.torque_scaling
+
+            if np.any(np.abs(action) >= 1.0):
+                saturated_count += 1
+
+            obs, reward, terminated, truncated, info = env.step(action)
+
+            stats['episode'].append(episode)
+            stats['step'].append(step_counter)
+            frame = info['last frame']
+            for i, v in enumerate(frame[GYRO]):
+                stats[f'gyro_{i+1}'].append(v)
+            for i, v in enumerate(frame[FLOW]):
+                stats[f'flow_{i+1}'].append(v)
+            for i, v in enumerate(info['current vels']):
+                stats[f'vel_{i}'].append(v)
+            for i, v in enumerate(info['target']):
+                stats[f'target_{i}'].append(v)
+            stats['u_0'].append(u[0])
+            stats['u_1'].append(u[1])
+            stats['tilt_x'].append(x[0])
+            stats['tilt_y'].append(x[3])
+            
+            stats['reward'].append(reward)
+            stats['shoved'].append(info['shoved'])
+            stats['diverged'].append(info['diverged'])
+            stats['fell'].append(info['fell'])
 
 
-if __name__ == '__main__':
+            done = terminated or truncated
 
-    lqr_controller()
+            pbar.update(1)
+            step_counter += 1
+
+    pbar.close()
+    stats_df = pd.DataFrame(stats)
+    stats_df.to_csv('lqr_stats.csv')
+
+stats_analysis('lqr_stats.csv')

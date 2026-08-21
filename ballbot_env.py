@@ -13,6 +13,8 @@ import mujoco
 import mujoco.viewer
 import matplotlib.pyplot as plt
 
+from config import ENV_PARAMS
+
 
 class ballbot_env(Env):
     def __init__(self, eval_mode=False):
@@ -21,6 +23,8 @@ class ballbot_env(Env):
         # Creating model and data
         self.model = mujoco.MjModel.from_xml_path("ball.xml")
         self.data = mujoco.MjData(self.model)
+        self.model.opt.tolerance = ENV_PARAMS.model_tolerance
+        self.model.opt.iterations = ENV_PARAMS.model_iterations
 
         # Observation space (will be 5x frame stacked)
         # - Mahony filter gravity attitude from fusing accelerometer and gyro in IMU data (3 values)
@@ -34,15 +38,16 @@ class ballbot_env(Env):
 
         # Setting up counters, summers, and state variables
         self.frame_stack = np.zeros((ENV_PARAMS.frame_stack, self.obs_size))
-        self.state = np.zeros(obs_size)
+        self.state = np.zeros(self.obs_size)
         self.step_count = 0
         self.resample_steps = 0
         self.push_steps_counter = 0
+        self.push_steps = -1 # Initializing low so that push is not given at initial steps
         self.steps_until_push = 200 # Initial 1s before getting the first push/shove, will be random afterwards
         self.steps_until_resample = 400 # Initial 2s before resampling target, will be random afterwards
         self.max_shove = 0.70 * ENV_PARAMS.max_lqr_shove # 70% of shove force (@ 0.4m) manageable by the LQR controller, will be used for disturbing the system
         self.shove_length = ENV_PARAMS.shove_length
-        self.pole_id = model.body("pole").id # used for the shove application
+        self.pole_id = self.model.body("pole").id # used for the shove application
 
         self.eval_mode = eval_mode
         self.n_substeps = int(round((1.0/ENV_PARAMS.poll_frequency) / self.model.opt.timestep))
@@ -50,8 +55,8 @@ class ballbot_env(Env):
         self.dt = self.n_substeps * self.model.opt.timestep
         
         # Setting up observation space      TODO (Get bounds from the sensors by running LQR and disturbing)
-        low  = np.full(obs_size, -np.inf, dtype=np.float32)
-        high = np.full(obs_size,  np.inf, dtype=np.float32)
+        low  = np.full(self.obs_size, -np.inf, dtype=np.float32)
+        high = np.full(self.obs_size,  np.inf, dtype=np.float32)
         self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(np.size(self.frame_stack),), dtype=np.float32)
 
         # Will get scaled in step()
@@ -84,7 +89,7 @@ class ballbot_env(Env):
         # TODO run the LQR test to get normalization constants for gyro, flow
 
         norm_gyro = gyro / ENV_PARAMS.gyro_normalization_constant
-        norm_desired_velocities = desired_velocities / np.array(ENV_PARAMS.vx_max, ENV_PARAMS.vy_max, ENV_PARAMS.yaw_rate_max)
+        norm_desired_velocities = desired_velocities / np.array((ENV_PARAMS.vx_max, ENV_PARAMS.vy_max, ENV_PARAMS.yaw_rate_max))
 
         # To simulate the reading of deltas from optical flow sensors, this will be derived from the ground-truth data:
         omega_rel = self.data.joint("drive").qvel   # 3 values
@@ -100,7 +105,7 @@ class ballbot_env(Env):
         # normalize for obs
         obs_flow = flow_meas / ENV_PARAMS.flow_scale
 
-        return np.concatenate(g_body, action, norm_gyro, obs_flow, norm_desired_velocities)
+        return np.concatenate((g_body, action, norm_gyro, obs_flow, norm_desired_velocities))
 
     def _get_state(self):
         # Reading gyro and accelerometer
@@ -115,24 +120,39 @@ class ballbot_env(Env):
         or not np.isfinite(self.data.qvel).all() \
         or np.abs(self.data.qvel).max() > ENV_PARAMS.q_vel_sanity_limit
 
-        w, x, y, z = self.data.body('pole').qpos[3:7] 
+        w, x, y, z = self.data.joint('root').qpos[3:7] 
         cos_tilt = 1.0 - 2.0 * (x*x + y*y) # Z component of the Z axis of the body frame of the pole.
         self.fell = cos_tilt < np.cos(ENV_PARAMS.max_tilt)
 
         # TODO add noise in observations
-
-        normalized_obs = self._get_normalized_obs(g_body, gyro, self.action, self.desired_velocities)
+        if self.diverged or self.fell:
+            return np.zeros(self.obs_size)
+        else:
+            normalized_obs = self._get_normalized_obs(g_body, gyro, self.action, self.desired_velocities)
 
         return normalized_obs
-    
+
+    def _heading(self):
+        Rp = self.data.body("pole").xmat.reshape(3, 3)
+        return np.arctan2(Rp[1, 0], Rp[0, 0])          # psi
+
+    def _body_vel(self):
+        psi = self._heading()
+        c, s = np.cos(psi), np.sin(psi)
+        v = self.data.joint("root").qvel[0:2]
+        return np.array([ c*v[0] + s*v[1],
+                        -s*v[0] + c*v[1]])
+
     def _get_errors(self):
 
-        # Getting the tilt, XY velocities, and yaw rate 
-        qvels = self.data.body('ball').qvel
+        # XY velocities, and yaw rate 
+        lin_vels = self._body_vel()
+        yaw_rate = self.data.joint('root').qvel[5]
 
         # Calculating errors
-        r_lin_vel = np.exp(-self.k_lin_vel * (qvels[0:1] - self.desired_velocities[0:1])**2) #Check if this is legit
-        r_yaw = np.exp(-self.k_yaw * (q_vels[5] - self.desired_velocities[2])**2)
+        linvel_err = (lin_vels - self.desired_velocities[0:2])**2
+        r_lin_vel = np.exp(-self.k_lin_vel * np.sum(linvel_err))
+        r_yaw = np.exp(-self.k_yaw * (yaw_rate - self.desired_velocities[2])**2)
 
         return r_lin_vel, r_yaw
 
@@ -142,7 +162,7 @@ class ballbot_env(Env):
 
         reward = 0.0
 
-        r_lin_vel, r_yaw = _get_errors()
+        r_lin_vel, r_yaw = self._get_errors()
         reward += self.w1 * r_lin_vel + self.w2 * r_yaw
         
         components = {
@@ -172,9 +192,9 @@ class ballbot_env(Env):
         # Setting next target, sometimes a zero velocity target will be used to train for staying still as well
         if self.np_random.uniform(0.0, 1.0) > ENV_PARAMS.still_proportion: # Using Gymnasium's per-env NumPy random generator
             self.desired_velocities = np.array([
-                np.random.uniform(-ENV_PARAMS.vx_max, ENV_PARAMS.vx_max),
-                np.random.uniform(-ENV_PARAMS.vy_max, ENV_PARAMS.vy_max),
-                np.random.uniform(-ENV_PARAMS.yaw_rate_max, ENV_PARAMS.yaw_rate_max)
+                self.np_random.uniform(-ENV_PARAMS.vx_max, ENV_PARAMS.vx_max),
+                self.np_random.uniform(-ENV_PARAMS.vy_max, ENV_PARAMS.vy_max),
+                self.np_random.uniform(-ENV_PARAMS.yaw_rate_max, ENV_PARAMS.yaw_rate_max)
             ])
         else: 
             self.desired_velocities = np.zeros(3)
@@ -184,18 +204,32 @@ class ballbot_env(Env):
         theta = self.np_random.uniform(0, 2*np.pi)
         sampled_force = self.np_random.uniform(0, self.max_shove)
 
-        return sampled_force
+        force_vector = sampled_force * np.array([np.cos(theta), np.sin(theta), 0.0])
+
+        return force_vector
 
     def step(self, action):
+        terminated = False
+        truncated = False
+
+        info = {
+        'reward components': None,
+        'last frame': None,
+        'current vels': None,
+        'shoved': False,
+        'diverged': False,
+        'fell': False,
+        'target': self.desired_velocities
+        }
+
         self.action = action
         self.scaled_action = action * ENV_PARAMS.torque_scaling # TODO find the right scaling for torque, since action is [-1, 1]
         self.data.ctrl[:] = self.scaled_action
 
         for _ in range(self.n_substeps): 
-            mujoco.mj_step(self.model, self.data)
-            
+            self.data.xfrc_applied[self.pole_id, :] = 0.0
             # Applies the push/shove torque on the robot's pole
-            if self.push_steps_counter >= self.push_steps and self.eval_mode == False:
+            if self.push_steps_counter <= self.push_steps and self.eval_mode == False:
                 Rp = self.data.body("pole").xmat.reshape(3, 3)
                 r  = Rp[:, 2] * self.shove_length
 
@@ -203,13 +237,20 @@ class ballbot_env(Env):
                 self.data.xfrc_applied[self.pole_id, 3:] = np.cross(r, self.push_force)
                 self.push_steps_counter += 1
                 info['shoved'] = True
+            
+            mujoco.mj_step(self.model, self.data)
+            
+        
 
         self.state = self._get_state()
 
         # Fell over or NaN found or qvel is above acceptable limit
         if self.fell or self.diverged:
+            reward = -1
             terminated = True
-            info["diverged"] = diverged
+            info['last frame'] = self.frame_stack[-1]
+            info["diverged"] = self.diverged
+            info['fell'] = self.fell
             return self.frame_stack.flatten(), reward, terminated, truncated, info 
 
         # Pole is still within acceptable range and no NaN's
@@ -225,19 +266,21 @@ class ballbot_env(Env):
         if self.resample_steps >= self.steps_until_resample and self.eval_mode == False:
             self._target_sample()
             self.resample_steps = 0
-            self.steps_until_resample = self.np_random.integers(500, 4000) # between 0.5 and 4s 
-            info['new target'] = self.desired_velocities
+            self.steps_until_resample = self.np_random.integers(100, 800) # between 0.5 and 4s 
 
         # Simulating a push/shove of the robot, better robustness
         if self.steps_until_push <= 0 and self.eval_mode == False:
-            self.push_force = _sample_shove() 
+            self.push_force = self._sample_shove() 
             self.push_steps = self.np_random.integers(4, 20)            # 20-100 ms
             self.steps_until_push = self.np_random.integers(200, 800)   # 1-4 s
             self.push_steps_counter = 0
 
         truncated = self.step_count > ENV_PARAMS.max_steps
 
-        info['reward_components'] = components
+        info['reward components'] = components,
+        info['last frame'] = self.frame_stack[-1]
+        info['current vels'] = self.data.qvel.copy()
+        
 
         return self.frame_stack.flatten(), reward, terminated, truncated, info 
         
