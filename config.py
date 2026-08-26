@@ -32,6 +32,7 @@ class EnvConfig:
     still_proportion: ClassVar[float] = 0.4     # Proportion for which the target will be [0, 0, 0] for training staying still
     steps_until_resample: ClassVar[int] = 200   # Steps taken by the env until new desired velocities are set
     max_steps: ClassVar[int] = 4000             # maximum amount of steps in an episode (seconds of simulation = max_steps / poll_frequency)
+    obs_clip: ClassVar[float] = 5.0             # Clipping the normalized obs 
 
     w1: ClassVar[float] = 0.7                   # Weights for the reward computation, sum must equal to 1
     w2: ClassVar[float] = 0.3
@@ -43,9 +44,10 @@ class EnvConfig:
     max_lqr_shove: ClassVar[float] = 0.6        # N, this force applied at 0.4m for 0.05s was tolerated by the LQR controller, 70% of this is used for the disturbances
     shove_length: ClassVar[float] = 0.4         # m the length at which the disturbance shove is applied (taken from the pole body origin)
     max_init_tilt: ClassVar[float] = np.deg2rad(5)      # Max tilt randomization when initializing the robot, comparable to how it would be in real
-    gyro_normalization_constant: ClassVar[float] = 1.0  # 98th percentile of LQR test on the gyro values TODO
+    gyro_normalization_constant: ClassVar[float] = 0.25  # 98th percentile of LQR test on the gyro values (0.20 max, and rounded up to 0.25)
+    gyro_yaw_normalization_constant: ClassVar[float] = 3.6 # Rounded up from the yaw_rate_max (from 3.14 * 1.15 = 3.6)
     flow_count_size: ClassVar[float] = 0.0254 / 16000   # meters per count of the optical flow sensor PMW3389  (1 inch in meters / CPI of sensor)
-    flow_scale: ClassVar[float] = 1.0           # 98th percentile of LQR test on the flow values TODO
+    flow_scale: ClassVar[float] = 0.20           # 98th percentile of LQR test on the flow values (0.1588 max, rounded up to 0.20)
 
     # Using utils/sensor_placement.py, the sensors were placed. The angle chosen for their mounts in this case was alpha = 35 degrees,
     # which gives: r_s_a = [ball_radius * cos(alpha), 0.0, ball_radius * sin(alpha)]
@@ -58,6 +60,20 @@ class EnvConfig:
                                             ball_radius * np.sin(alpha_sensor)])
     r_s_b: ClassVar[np.ndarray] = _rot_z(2.0 * np.pi / 3.0) @ r_s_a
 
+    # Noise and randomization
+    # --- sensor noise, from the BMI270 datasheet -------------------------
+    # gyro:  0.008 dps/sqrt(Hz) * sqrt(100 Hz) = 0.08 dps
+    gyro_noise_sigma: ClassVar[float] = 0.0014      # rad/s
+    # accel: 160 ug/sqrt(Hz) * sqrt(100 Hz) = 1.6 mg
+    accel_noise_sigma: ClassVar[float] = 0.016      # m/s^2
+    # Residual bias after startup calibration. Raw zero-rate offset is
+    # +-0.5 dps, but thermal drift at 0.02 dps/K over a 15 K warm-up from
+    # the motors dominates what calibration leaves behind.
+    gyro_bias_sigma: ClassVar[float] = 0.003        # rad/s
+    max_latency_steps: ClassVar[int] = 2            # 0-10 ms at 200 Hz
+    torque_scaling_jitter: ClassVar[float] = 0.15   # +- 15% gain jitter
+    flow_gain_jitter: ClassVar[float] = 0.15        # +- 15% gain jitter
+ 
 
 
 ENV_PARAMS = EnvConfig()

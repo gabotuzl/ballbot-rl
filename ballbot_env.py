@@ -48,16 +48,19 @@ class ballbot_env(Env):
         self.max_shove = 0.70 * ENV_PARAMS.max_lqr_shove # 70% of shove force (@ 0.4m) manageable by the LQR controller, will be used for disturbing the system
         self.shove_length = ENV_PARAMS.shove_length
         self.pole_id = self.model.body("pole").id # used for the shove application
+        self.flow_residual = np.zeros(4) # Residuals for flow sensors initialized
+        self._cache_nominals() # Sets up the nominals for the dynamics randomization, so that their values don't drift forever
 
         self.eval_mode = eval_mode
         self.n_substeps = int(round((1.0/ENV_PARAMS.poll_frequency) / self.model.opt.timestep))
         assert abs(self.n_substeps * self.model.opt.timestep - 1.0/ENV_PARAMS.poll_frequency) < 1e-9
         self.dt = self.n_substeps * self.model.opt.timestep
         
-        # Setting up observation space      TODO (Get bounds from the sensors by running LQR and disturbing)
-        low  = np.full(self.obs_size, -np.inf, dtype=np.float32)
-        high = np.full(self.obs_size,  np.inf, dtype=np.float32)
-        self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(np.size(self.frame_stack),), dtype=np.float32)
+        # Setting up observation space     
+        n = ENV_PARAMS.frame_stack * self.obs_size
+        low  = np.full(n, -ENV_PARAMS.obs_clip, dtype=np.float32)
+        high = np.full(n,  ENV_PARAMS.obs_clip, dtype=np.float32)
+        self.observation_space = spaces.Box(low=low, high=high, dtype=np.float32)
 
         # Will get scaled in step()
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(3,), dtype=np.float32)
@@ -79,6 +82,19 @@ class ballbot_env(Env):
             t2 = np.cross(r_hat, t1)
             self.sensor_basis.append((t1, t2))
 
+    def _cache_nominals(self):
+        self._nom_body_mass    = self.model.body_mass.copy()
+        self._nom_body_ipos    = self.model.body_ipos.copy()     # CoM in body frame
+        self._nom_body_inertia = self.model.body_inertia.copy()
+        self._nom_geom_friction = self.model.geom_friction.copy()
+        self._nom_dof_damping  = self.model.dof_damping.copy()
+    
+        self._pole_id = self.model.body('pole').id
+        self._ball_id = self.model.body('ball').id
+ 
+        # Latency buffer. Holds raw (unstacked) states, newest last.
+        self._obs_buffer = []
+
     def _sensor_data(self, sensor_name):
         s = self.model.sensor(sensor_name)
         return self.data.sensordata[s.adr[0] : s.adr[0] + s.dim[0]]
@@ -86,9 +102,12 @@ class ballbot_env(Env):
     def _get_normalized_obs(self, g_body, gyro, action, desired_velocities):
 
         # g_body and action are already in [-1, 1]
-        # TODO run the LQR test to get normalization constants for gyro, flow
 
-        norm_gyro = gyro / ENV_PARAMS.gyro_normalization_constant
+        GYRO_NORM = np.array([ENV_PARAMS.gyro_normalization_constant,
+                              ENV_PARAMS.gyro_normalization_constant,
+                              ENV_PARAMS.gyro_yaw_normalization_constant])
+        norm_gyro = gyro / GYRO_NORM
+        
         norm_desired_velocities = desired_velocities / np.array((ENV_PARAMS.vx_max, ENV_PARAMS.vy_max, ENV_PARAMS.yaw_rate_max))
 
         # To simulate the reading of deltas from optical flow sensors, this will be derived from the ground-truth data:
@@ -97,24 +116,30 @@ class ballbot_env(Env):
         for r, (t1, t2) in zip(self.sensor_r, self.sensor_basis):
             v = np.cross(omega_rel, r)
             flow.extend([v @ t1, v @ t2])
-        flow = np.array(flow)          # 4 values
+        flow = np.array(flow) * self.flow_gain          # 4 values, with some gain which is randomized
         # quantize in counts, physical fidelity lives here
-        counts = np.round(flow * self.dt / ENV_PARAMS.flow_count_size)
+        total = self.flow_residual + flow * self.dt
+        counts = np.round(total / ENV_PARAMS.flow_count_size)
+        self.flow_residual = total - counts * ENV_PARAMS.flow_count_size
         # back to m/s
         flow_meas = counts * ENV_PARAMS.flow_count_size / self.dt
         # normalize for obs
         obs_flow = flow_meas / ENV_PARAMS.flow_scale
 
-        return np.concatenate((g_body, action, norm_gyro, obs_flow, norm_desired_velocities))
+        obs = np.concatenate((g_body, action, norm_gyro, obs_flow, norm_desired_velocities))
+
+        return np.clip(obs, -ENV_PARAMS.obs_clip, ENV_PARAMS.obs_clip)        
 
     def _get_state(self):
-        # Reading gyro and accelerometer
-        gyro = self._sensor_data("imu_gyro") 
-        acc = self._sensor_data("imu_acc")
+        # Reading gyro and accelerometer and adding noise
+        gyro_raw = self._sensor_data("imu_gyro") 
+        acc_raw = self._sensor_data("imu_acc")
+        gyro = self._noisy_gyro(gyro_raw)      # bias + noise
+        acc  = self._noisy_accel(acc_raw)
 
         # Sensor fusion to get gravity attitude
         self.q = self.mahony.updateIMU(self.q, gyr=gyro, acc=acc)
-        g_body = - q2R(self.q)[2,:] # Takes the rotation vector of the Z axis, which tells orientation of the pole (bounded in [-1, 1], also unitless so no normalization)
+        g_body = -q2R(self.q)[2,:] # Takes the rotation vector of the Z axis, which tells orientation of the pole (bounded in [-1, 1], also unitless so no normalization)
 
         self.diverged = not np.isfinite(self.data.qpos).all() \
         or not np.isfinite(self.data.qvel).all() \
@@ -124,7 +149,6 @@ class ballbot_env(Env):
         cos_tilt = 1.0 - 2.0 * (x*x + y*y) # Z component of the Z axis of the body frame of the pole.
         self.fell = cos_tilt < np.cos(ENV_PARAMS.max_tilt)
 
-        # TODO add noise in observations
         if self.diverged or self.fell:
             return np.zeros(self.obs_size)
         else:
@@ -173,20 +197,104 @@ class ballbot_env(Env):
         return reward, components
 
     def _randomize_dynamics(self):
-        # TODO build this
-        # mass, CoM, inertia, friction, motor gain, latency, sensor noise, torque_scaling, gyro bias residual (10# of raw bias)
-        # make sure that it is sampled from stored nominals, instead of current values. To avoid drifting
-        """
-        - CoM Height (+- 20-30%)
-        - CoM X/Y (+- 5mm in a random direction (not a 5mm square), constant torque bias and breaks symmetry)
-        - Total Mass (+- 15%, can be estimated well)
-        - Izz (+- 40% sets yaw response)
-        - Ixx=Iyy (+- 30% Tipping dynamics, consider breaking Ixx=Iyy symmetry once things work)
-        - IMU Height (+- 5mm)
-        - Floor properties (friction[1] and solref to vary different floor conditions)
-        """
+        rng = self.np_random
+    
+        # --- mass -------------------------------------------------------------
+        self.model.body_mass[self._pole_id] = (
+            self._nom_body_mass[self._pole_id] * rng.uniform(0.9, 1.1)
+        )
+    
+        # --- centre of mass ---------------------------------------------------
+        # This is the parameter the whole study is about. Range is centered based on CAD model #TODO
+        ipos = self._nom_body_ipos[self._pole_id].copy()
+        ipos[0] += rng.uniform(-0.005, 0.005)      # lateral offset, m
+        ipos[1] += rng.uniform(-0.005, 0.005)
+        ipos[2] *= rng.uniform(0.85, 1.15)         # height
+        self.model.body_ipos[self._pole_id] = ipos
+    
+        # --- inertia ----------------------------------------------------------
+        self.model.body_inertia[self._pole_id] = (
+            self._nom_body_inertia[self._pole_id] * rng.uniform(0.8, 1.2, size=3)
+        )
+    
+        # --- contact friction -------------------------------------------------
+        # Torsional friction (index 1) is the one yaw tracking depends on.
+        self.model.geom_friction[:] = (
+            self._nom_geom_friction * rng.uniform(0.7, 1.3)
+        )
+    
+        # --- actuator ---------------------------------------------------------
+        # Gear tolerance, battery sag, driver drop. Applied in step().
+        self.torque_gain = rng.uniform(
+            1.0 - ENV_PARAMS.torque_scaling_jitter,
+            1.0 + ENV_PARAMS.torque_scaling_jitter,
+        )
+    
+        # --- sensor systematics ----------------------------------------------
+        # Residual gyro bias AFTER startup calibration, so an order of magnitude
+        # below the datasheet's raw bias. Yaw is the axis Mahony cannot correct.
+        self.gyro_bias = rng.normal(0.0, ENV_PARAMS.gyro_bias_sigma, size=3)
+    
+        # Standoff error, lens tolerance, CPI calibration. One gain per sensor,
+        # shared by that sensor's two channels.
+        g = rng.uniform(1.0 - ENV_PARAMS.flow_gain_jitter,
+                        1.0 + ENV_PARAMS.flow_gain_jitter, size=2)
+        self.flow_gain = np.repeat(g, 2)            # [a, a, b, b]
+    
+        # --- latency ----------------------------------------------------------
+        self.latency_steps = int(rng.integers(0, ENV_PARAMS.max_latency_steps + 1))
 
-        pass
+    def _noisy_gyro(self, gyro):
+        """rad/s in, rad/s out. sigma from the BMI270 datasheet: noise density
+        times sqrt(bandwidth)."""
+        return gyro + self.gyro_bias + self.np_random.normal(
+            0.0, ENV_PARAMS.gyro_noise_sigma, size=3
+        )
+    
+    
+    def _noisy_accel(self, acc):
+        """m/s^2. Feeds Mahony, so its error propagates into the attitude
+        estimate rather than straight into the obs."""
+        return acc + self.np_random.normal(
+            0.0, ENV_PARAMS.accel_noise_sigma, size=3
+        )
+    
+    
+    def _flow_channels(self, omega_rel):
+        """Gain applies to the true surface velocity, before quantization: a
+        standoff error changes counts-per-mm, so the sensor reports scaled counts.
+        Quantizing first and scaling after would put it on the wrong side."""
+        flow = []
+        for r, (t1, t2) in zip(self.sensor_r, self.sensor_basis):
+            v = np.cross(omega_rel, r)
+            flow.extend([v @ t1, v @ t2])
+        flow = np.array(flow) * self.flow_gain
+    
+        # Residual accumulator, so sub-count motion is not lost.
+        total = self.flow_residual + flow * self.dt
+        counts = np.round(total / ENV_PARAMS.flow_count_size)
+        self.flow_residual = total - counts * ENV_PARAMS.flow_count_size
+    
+        return counts * ENV_PARAMS.flow_count_size / self.dt
+
+    def _delayed_state(self, state):
+        """Push the newest state, return one from `latency_steps` ago.
+    
+        Models the whole pipeline at once: SPI transfer, filter lag, control
+        loop scheduling. Individual per-sensor delays would be more faithful
+        but you cannot measure them separately on hardware anyway.
+        """
+        self._obs_buffer.append(state)
+        if len(self._obs_buffer) > ENV_PARAMS.max_latency_steps + 1:
+            self._obs_buffer.pop(0)
+    
+        idx = max(0, len(self._obs_buffer) - 1 - self.latency_steps)
+        return self._obs_buffer[idx]
+ 
+ 
+    def _reset_latency_buffer(self, state):
+        """Fill with the initial state so early steps are not reading zeros."""
+        self._obs_buffer = [state] * (ENV_PARAMS.max_latency_steps + 1)
 
     def _target_sample(self):
         # Setting next target, sometimes a zero velocity target will be used to train for staying still as well
@@ -223,7 +331,7 @@ class ballbot_env(Env):
         }
 
         self.action = action
-        self.scaled_action = action * ENV_PARAMS.torque_scaling # TODO find the right scaling for torque, since action is [-1, 1]
+        self.scaled_action = action * ENV_PARAMS.torque_scaling 
         self.data.ctrl[:] = self.scaled_action
 
         for _ in range(self.n_substeps): 
@@ -240,9 +348,9 @@ class ballbot_env(Env):
             
             mujoco.mj_step(self.model, self.data)
             
-        
 
-        self.state = self._get_state()
+        raw_state = self._get_state()
+        state = self._delayed_state(raw_state)
 
         # Fell over or NaN found or qvel is above acceptable limit
         if self.fell or self.diverged:
@@ -323,10 +431,12 @@ class ballbot_env(Env):
         acc0 = self._sensor_data('imu_acc')
         self.q = acc2q(acc0) # Initialize attitude from gravity
         self.state = self._get_state()
+        self._reset_latency_buffer(self.state) # Fills up the 
 
         self.frame_stack = np.zeros((ENV_PARAMS.frame_stack, self.obs_size))  # Resets frame_stack
         self.frame_stack = np.vstack((self.frame_stack[1:], self.state)) # Adds new state at -1 and removes oldest at 0
         self.step_count = 0
+        self.flow_residual[:] = 0
         self.diverged = False
 
 

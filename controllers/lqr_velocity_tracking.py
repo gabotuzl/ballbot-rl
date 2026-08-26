@@ -1,6 +1,5 @@
 import mujoco
 import mujoco.viewer
-import matplotlib.pyplot as plt
 import numpy as np
 import time
 from scipy.linalg import solve_discrete_are
@@ -137,19 +136,10 @@ if __name__ == '__main__':
             P = P_new
         print(f"Riccati iteration converged in {it} steps")
 
-    # 4. Verify the closed loop before touching the simulator
-    Acl = Arn - Brn @ K
-    # print("closed-loop |eig|:", np.sort(np.abs(np.linalg.eigvals(Acl))))
-    # print("K:\n", np.round(K, 4))
 
-    
-    # print("A abs max: ", np.abs(A).max())
-    # print("eigenvals Ar5: ", np.linalg.eigvals(Arn))
-    # print("lambda: ", np.log(np.abs(np.linalg.eigvals(Arn)).max()) / 0.005)
-    # print("K: ", K)
 
     env = ballbot_env(eval_mode=False)
-    episodes = 10
+    episodes = 100
 
     action = np.zeros(3)
     stats = defaultdict(list)
@@ -174,8 +164,7 @@ if __name__ == '__main__':
 
             obs, reward, terminated, truncated, info = env.step(action)
 
-            stats['episode'].append(episode)
-            stats['step'].append(step_counter)
+
             frame = info['last frame']
             for i, v in enumerate(frame[GYRO]):
                 stats[f'gyro_{i+1}'].append(v)
@@ -185,15 +174,17 @@ if __name__ == '__main__':
                 stats[f'vel_{i}'].append(v)
             for i, v in enumerate(info['target']):
                 stats[f'target_{i}'].append(v)
+
+            stats['episode'].append(episode)
+            stats['step'].append(step_counter)
             stats['u_0'].append(u[0])
             stats['u_1'].append(u[1])
             stats['tilt_x'].append(x[0])
             stats['tilt_y'].append(x[3])
-            
             stats['reward'].append(reward)
-            stats['shoved'].append(info['shoved'])
-            stats['diverged'].append(info['diverged'])
-            stats['fell'].append(info['fell'])
+            stats['shoved'].append(int(info['shoved']))
+            stats['diverged'].append(int(info['diverged']))
+            stats['fell'].append(int(info['fell']))
 
 
             done = terminated or truncated
@@ -205,4 +196,4 @@ if __name__ == '__main__':
     stats_df = pd.DataFrame(stats)
     stats_df.to_csv('lqr_stats.csv')
 
-stats_analysis('lqr_stats.csv')
+stats_analysis('lqr_stats.csv', plots=False)
