@@ -216,3 +216,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Large results CSV's
+results/lqr_velocity_tracking/lqr_stats_100.csv
+results/lqr_velocity_tracking/lqr_stats.csv
