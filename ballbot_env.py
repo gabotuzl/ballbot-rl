@@ -256,7 +256,7 @@ class ballbot_env(Env):
         """m/s^2. Feeds Mahony, so its error propagates into the attitude
         estimate rather than straight into the obs."""
         return acc + self.np_random.normal(
-            0.0, ENV_PARAMS.accel_noise_sigma, size=3
+            0.0, ENV_PARAMS.accel_noise_sigma, size=3 
         )
     
     
