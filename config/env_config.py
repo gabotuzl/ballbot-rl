@@ -31,7 +31,7 @@ class EnvConfig:
     yaw_rate_max: ClassVar[float] = 3.14        # rad/s. So half a revolution per second
     poll_frequency: ClassVar[int] = 200         # Hz
     torque_scaling: ClassVar[float] = 0.065     # Nm
-    still_proportion: ClassVar[float] = 0.4     # Proportion for which the target will be [0, 0, 0] for training staying still
+    still_proportion: ClassVar[float] = 1.0     # Proportion for which the target will be [0, 0, 0] for training staying still
     steps_until_resample: ClassVar[int] = 200   # Steps taken by the env until new desired velocities are set
     max_steps: ClassVar[int] = 4000             # maximum amount of steps in an episode (seconds of simulation = max_steps / poll_frequency)
     obs_clip: ClassVar[float] = 5.0             # Clipping the normalized obs 

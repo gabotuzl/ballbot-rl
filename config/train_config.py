@@ -20,7 +20,8 @@ class TrainConfig:
     policy_kwargs: ClassVar[dict] = dict(net_arch=[128, 128]) # TODO Retrain at 2x64 on the same seed and compare RMSE across the CoM grid
     total_timesteps: ClassVar[int] = 3_000_000
     seed: ClassVar[int] = 42
-    gamma: ClassVar[int] = 0.999 # At 200Hz, gives around a 5s horizon, instead of 0.5s for a gamma=0.99 default
+    gamma: ClassVar[int] = 0.9999 # At 200Hz, gives around a 0.5s horizon, instead of 0.5s for a gamma=0.99 default
+    n_eval_episodes: ClassVar[int] = 20 # Number of episodes to be used for evaluation 
 
 
 TRAIN_PARAMS = TrainConfig()

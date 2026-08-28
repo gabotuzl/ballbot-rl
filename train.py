@@ -47,8 +47,6 @@ class MetricsCallback(BaseCallback):
                 self.tilts.append(info["tilt"])
             if "vel_err" in info:
                 self.vel_errs.append(info["vel_err"])
-            if info['fell']:
-                self.falls += 1
             if info['diverged']:
                 self.diverges += 1
             if info['fell']:
@@ -57,6 +55,7 @@ class MetricsCallback(BaseCallback):
                 self.truncated += 1
  
         if self.n_calls % self.log_freq == 0:
+            total_eps = self.truncated + self.falls +self.diverges
             if self.tilts:
                 self.logger.record("ballbot/mean_tilt_deg", np.degrees(np.mean(self.tilts)))
                 self.logger.record("ballbot/max_tilt_deg", np.degrees(np.max(self.tilts)))
@@ -64,13 +63,13 @@ class MetricsCallback(BaseCallback):
             if self.vel_errs:
                 self.logger.record("ballbot/vel_rmse", np.sqrt(np.mean(np.square(self.vel_errs))))
                 self.vel_errs.clear()
-            if self.falls:
-                self.logger.record("ballbot/mean_falls", (self.falls / (self.truncated + self.falls)))
-                self.falls = 0
-            if self.diverges:
-                self.logger.record("ballbot/mean_diverges", (self.diverges / (self.truncated + self.diverges)))
-                self.diverges = 0
+            self.logger.record("ballbot/mean_falls", (self.falls / total_eps))
+            self.logger.record("ballbot/mean_diverges", (self.diverges / total_eps))
+            self.logger.record("ballbot/mean_truncated", (self.truncated / total_eps))
+
             
+            self.diverges = 0
+            self.falls = 0
             self.truncated = 0
         return True
 
@@ -84,8 +83,8 @@ def main():
     run_dir = Path("runs") / args.run_name
     run_dir.mkdir(parents=True, exist_ok=True)
  
-    env = Monitor(BallbotEnv(eval_mode=False))
-    eval_env = Monitor(BallbotEnv(eval_mode=True))
+    env = Monitor(BallbotEnv(eval_mode=False, perturbations=False, target_resampling=False, n_eval_episodes=TRAIN_PARAMS.n_eval_episodes))
+    eval_env = Monitor(BallbotEnv(eval_mode=True, perturbations=False, target_resampling=False, n_eval_episodes=TRAIN_PARAMS.n_eval_episodes))
  
     if args.resume:
         model = SAC.load(args.resume, env=env, tensorboard_log=str(run_dir))
@@ -105,6 +104,7 @@ def main():
             policy_kwargs=TRAIN_PARAMS.policy_kwargs,
             tensorboard_log=str(run_dir),
             seed=TRAIN_PARAMS.seed,
+            gamma=TRAIN_PARAMS.gamma,
             verbose=1,
         )
  
@@ -118,7 +118,7 @@ def main():
             best_model_save_path=str(run_dir),
             log_path=str(run_dir),
             eval_freq=10_000,
-            n_eval_episodes=10,
+            n_eval_episodes=TRAIN_PARAMS.n_eval_episodes,
             deterministic=True,
             verbose=1,
         ),

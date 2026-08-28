@@ -17,7 +17,7 @@ from config.env_config import ENV_PARAMS
 
 
 class BallbotEnv(Env):
-    def __init__(self, eval_mode=False, eval_seed_base=10_000, n_eval_episodes=20):
+    def __init__(self, eval_mode=False, perturbations=True, target_resampling=True, eval_seed_base=10_000, n_eval_episodes=20):
         super().__init__()
 
         # Creating model and data
@@ -39,19 +39,24 @@ class BallbotEnv(Env):
         # Setting up counters, summers, and state variables
         self.frame_stack = np.zeros((ENV_PARAMS.frame_stack, self.obs_size))
         self.state = np.zeros(self.obs_size)
-        self.step_count = 0
-        self.resample_steps = 0
-        self.push_steps_counter = 0
-        self.push_steps = -1 # Initializing low so that push is not given at initial steps
-        self.steps_until_push = 200 # Initial 1s before getting the first push/shove, will be random afterwards
-        self.steps_until_resample = 400 # Initial 2s before resampling target, will be random afterwards
         self.max_shove = 0.70 * ENV_PARAMS.max_lqr_shove # 70% of shove force (@ 0.4m) manageable by the LQR controller, will be used for disturbing the system
         self.shove_length = ENV_PARAMS.shove_length
         self.pole_id = self.model.body("pole").id # used for the shove application
         self.flow_residual = np.zeros(4) # Residuals for flow sensors initialized
         self._cache_nominals() # Sets up the nominals for the dynamics randomization, so that their values don't drift forever
 
+        # Initializing counters
+        self.step_count = 0
+        self.resample_steps = 0
+        self.push_steps_counter = 0
+        self.push_steps = -1 # Initializing low so that push is not given at initial steps
+        self.steps_until_push = 200 # Initial 1s before getting the first push/shove, will be random afterwards
+        self.steps_until_resample = 400 # Initial 2s before resampling target, will be random afterwards
+
         self.eval_mode = eval_mode
+        self.perturbations = perturbations
+        self.target_resampling = target_resampling
+
         self.eval_seed_base = eval_seed_base
         self.n_eval_episodes = n_eval_episodes
         self._eval_episode = -1           # first reset increments to 0
@@ -337,13 +342,13 @@ class BallbotEnv(Env):
         }
 
         self.action = action
-        self.scaled_action = action * ENV_PARAMS.torque_scaling 
+        self.scaled_action = action * ENV_PARAMS.torque_scaling * self.torque_gain
         self.data.ctrl[:] = self.scaled_action
 
         for _ in range(self.n_substeps): 
             self.data.xfrc_applied[self.pole_id, :] = 0.0
             # Applies the push/shove torque on the robot's pole
-            if self.push_steps_counter <= self.push_steps:
+            if self.push_steps_counter <= self.push_steps and self.perturbations == True:
                 Rp = self.data.body("pole").xmat.reshape(3, 3)
                 r  = Rp[:, 2] * self.shove_length
 
@@ -356,7 +361,7 @@ class BallbotEnv(Env):
             
 
         raw_state = self._get_state()
-        state = self._delayed_state(raw_state)
+        self.state = self._delayed_state(raw_state)
 
         # Fell over or NaN found or qvel is above acceptable limit
         if self.fell or self.diverged:
@@ -377,13 +382,13 @@ class BallbotEnv(Env):
         self.steps_until_push -= 1
 
         # Resampling the target velocities to simulate change of direction by user
-        if self.resample_steps >= self.steps_until_resample:
+        if self.resample_steps >= self.steps_until_resample and self.target_resampling == True:
             self._target_sample()
             self.resample_steps = 0
             self.steps_until_resample = self.np_random.integers(100, 800) # between 0.5 and 4s 
 
         # Simulating a push/shove of the robot, better robustness
-        if self.steps_until_push <= 0:
+        if self.steps_until_push <= 0 and self.perturbations == True:
             self.push_force = self._sample_shove() 
             self.push_steps = self.np_random.integers(4, 20)            # 20-100 ms
             self.steps_until_push = self.np_random.integers(200, 800)   # 1-4 s
@@ -448,12 +453,21 @@ class BallbotEnv(Env):
 
         self.frame_stack = np.zeros((ENV_PARAMS.frame_stack, self.obs_size))  # Resets frame_stack
         self.frame_stack = np.vstack((self.frame_stack[1:], self.state)) # Adds new state at -1 and removes oldest at 0
+
+
+        # Resetting counters
         self.step_count = 0
+        self.resample_steps = 0
+        self.push_steps_counter = 0
+        self.push_steps = -1 # Initializing low so that push is not given at initial steps
+        self.steps_until_push = 200 # Initial 1s before getting the first push/shove, will be random afterwards
+        self.steps_until_resample = 400 # Initial 2s before resampling target, will be random afterwards
+        
         self.flow_residual[:] = 0
         self.diverged = False
 
 
-        info = {'Env reset'}
+        info = {}
 
         return self.frame_stack.flatten(), info
 
