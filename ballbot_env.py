@@ -13,15 +13,15 @@ import mujoco
 import mujoco.viewer
 import matplotlib.pyplot as plt
 
-from config import ENV_PARAMS
+from config.env_config import ENV_PARAMS
 
 
-class ballbot_env(Env):
-    def __init__(self, eval_mode=False):
+class BallbotEnv(Env):
+    def __init__(self, eval_mode=False, eval_seed_base=10_000, n_eval_episodes=20):
         super().__init__()
 
         # Creating model and data
-        self.model = mujoco.MjModel.from_xml_path("ball.xml")
+        self.model = mujoco.MjModel.from_xml_path(f"{ENV_PARAMS.system_xml}")
         self.data = mujoco.MjData(self.model)
         self.model.opt.tolerance = ENV_PARAMS.model_tolerance
         self.model.opt.iterations = ENV_PARAMS.model_iterations
@@ -52,6 +52,11 @@ class ballbot_env(Env):
         self._cache_nominals() # Sets up the nominals for the dynamics randomization, so that their values don't drift forever
 
         self.eval_mode = eval_mode
+        self.eval_seed_base = eval_seed_base
+        self.n_eval_episodes = n_eval_episodes
+        self._eval_episode = -1           # first reset increments to 0
+        self._dr_rng = np.random.default_rng(eval_seed_base)   # so _randomize_dynamics is safe if called early
+
         self.n_substeps = int(round((1.0/ENV_PARAMS.poll_frequency) / self.model.opt.timestep))
         assert abs(self.n_substeps * self.model.opt.timestep - 1.0/ENV_PARAMS.poll_frequency) < 1e-9
         self.dt = self.n_substeps * self.model.opt.timestep
@@ -197,7 +202,7 @@ class ballbot_env(Env):
         return reward, components
 
     def _randomize_dynamics(self):
-        rng = self.np_random
+        rng = self._dr_rng
     
         # --- mass -------------------------------------------------------------
         self.model.body_mass[self._pole_id] = (
@@ -327,7 +332,8 @@ class ballbot_env(Env):
         'shoved': False,
         'diverged': False,
         'fell': False,
-        'target': self.desired_velocities
+        'target': self.desired_velocities,
+        'truncated': False
         }
 
         self.action = action
@@ -337,7 +343,7 @@ class ballbot_env(Env):
         for _ in range(self.n_substeps): 
             self.data.xfrc_applied[self.pole_id, :] = 0.0
             # Applies the push/shove torque on the robot's pole
-            if self.push_steps_counter <= self.push_steps and self.eval_mode == False:
+            if self.push_steps_counter <= self.push_steps:
                 Rp = self.data.body("pole").xmat.reshape(3, 3)
                 r  = Rp[:, 2] * self.shove_length
 
@@ -371,13 +377,13 @@ class ballbot_env(Env):
         self.steps_until_push -= 1
 
         # Resampling the target velocities to simulate change of direction by user
-        if self.resample_steps >= self.steps_until_resample and self.eval_mode == False:
+        if self.resample_steps >= self.steps_until_resample:
             self._target_sample()
             self.resample_steps = 0
             self.steps_until_resample = self.np_random.integers(100, 800) # between 0.5 and 4s 
 
         # Simulating a push/shove of the robot, better robustness
-        if self.steps_until_push <= 0 and self.eval_mode == False:
+        if self.steps_until_push <= 0:
             self.push_force = self._sample_shove() 
             self.push_steps = self.np_random.integers(4, 20)            # 20-100 ms
             self.steps_until_push = self.np_random.integers(200, 800)   # 1-4 s
@@ -388,6 +394,7 @@ class ballbot_env(Env):
         info['reward components'] = components,
         info['last frame'] = self.frame_stack[-1]
         info['current vels'] = self.data.qvel.copy()
+        info['truncated'] = truncated
         
 
         return self.frame_stack.flatten(), reward, terminated, truncated, info 
@@ -409,20 +416,26 @@ class ballbot_env(Env):
         # Setting new target
         self._target_sample()
 
-        if self.eval_mode == False:
-            # Random tilt direction in the horizontal plane (this is what would happen in reality when initializing the robot)
-            phi  = self.np_random.uniform(0, 2*np.pi)
-            axis = np.array([np.cos(phi), np.sin(phi), 0.0])
+        # Random tilt direction in the horizontal plane (this is what would happen in reality when initializing the robot)
+        phi  = self.np_random.uniform(0, 2*np.pi)
+        axis = np.array([np.cos(phi), np.sin(phi), 0.0])
 
-            # tilt magnitude
-            theta = self.np_random.uniform(0, ENV_PARAMS.max_init_tilt)
+        # tilt magnitude
+        theta = self.np_random.uniform(0, ENV_PARAMS.max_init_tilt)
 
-            q = np.zeros(4)
-            mujoco.mju_axisAngle2Quat(q, axis, theta)
-            self.data.joint('root').qpos[3:7] = q
+        q = np.zeros(4)
+        mujoco.mju_axisAngle2Quat(q, axis, theta)
+        self.data.joint('root').qpos[3:7] = q
 
-            # Randomizing the system's parameters to increase robustness
-            self._randomize_dynamics()
+        # Randomizing the system's parameters to increase robustness
+        # If eval_mode is true, then the dynamics randomization is set and repeated, just to have reproducibility in evaluation
+        if self.eval_mode == True:
+            self._eval_episode = (self._eval_episode + 1) % self.n_eval_episodes
+            self._dr_rng = np.random.default_rng(self.eval_seed_base + self._eval_episode)
+        else:
+            self._dr_rng = self.np_random
+
+        self._randomize_dynamics()
 
         self.action = np.zeros(3)
 
@@ -442,7 +455,7 @@ class ballbot_env(Env):
 
         info = {'Env reset'}
 
-        return self.frame_stack, info
+        return self.frame_stack.flatten(), info
 
 
 # run this to check if ball penetrates floor:

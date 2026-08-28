@@ -6,3 +6,5 @@ matplotlib
 scipy
 ahrs
 pandas
+stable-baselines3[extra]
+tensorboard

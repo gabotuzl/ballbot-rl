@@ -219,3 +219,5 @@ __marimo__/
 
 # Large results CSV's
 results/lqr_velocity_tracking/csv
+
+runs/

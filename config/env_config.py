@@ -1,5 +1,5 @@
 """
-Setting any parameters here, to avoid spaghetti code
+Setting any env parameters here, to avoid spaghetti code
 """
 
 from dataclasses import dataclass
@@ -18,6 +18,8 @@ def _rot_z(theta: float) -> np.ndarray:
 
 @dataclass(frozen=True)
 class EnvConfig:
+
+    system_xml: ClassVar[str] = 'ball.xml'
 
     model_tolerance = 1e-12
     model_iterations = 200

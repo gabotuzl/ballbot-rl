@@ -3,10 +3,10 @@ import mujoco.viewer
 import numpy as np
 import time
 from scipy.linalg import solve_discrete_are
-from ballbot_env import ballbot_env
+from ballbot_env import BallbotEnv
 from collections import defaultdict
 from tqdm import tqdm
-from config import ENV_PARAMS
+from config.env_config import ENV_PARAMS
 import pandas as pd
 
 from utils.stats_analyzer import stats_analysis
@@ -47,7 +47,7 @@ def lqr_control(x, K, v_des):
 
 if __name__ == '__main__':
 
-    model = mujoco.MjModel.from_xml_path("ball.xml")
+    model = mujoco.MjModel.from_xml_path(f"{ENV_PARAMS.system_xml}")
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
 
@@ -138,7 +138,7 @@ if __name__ == '__main__':
 
 
 
-    env = ballbot_env(eval_mode=False)
+    env = BallbotEnv(eval_mode=False)
     episodes = 100
 
     action = np.zeros(3)
