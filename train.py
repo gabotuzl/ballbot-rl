@@ -35,34 +35,36 @@ class MetricsCallback(BaseCallback):
     def __init__(self, log_freq=5000):
         super().__init__()
         self.log_freq = log_freq
-        self.tilts = []
-        self.vel_errs = []
         self.diverges = 0
         self.falls = 0
         self.truncated = 0
+        self.action_rates = []
+        
  
     def _on_step(self):
         for info in self.locals.get("infos", []):
-            if "tilt" in info:
-                self.tilts.append(info["tilt"])
-            if "vel_err" in info:
-                self.vel_errs.append(info["vel_err"])
             if info['diverged']:
                 self.diverges += 1
             if info['fell']:
                 self.falls += 1
             if info['truncated']:
                 self.truncated += 1
+            if info['action rate']:
+                self.action_rates.append(info['action rate'])
+
+
  
         if self.n_calls % self.log_freq == 0:
             total_eps = self.truncated + self.falls +self.diverges
-            if self.tilts:
-                self.logger.record("ballbot/mean_tilt_deg", np.degrees(np.mean(self.tilts)))
-                self.logger.record("ballbot/max_tilt_deg", np.degrees(np.max(self.tilts)))
-                self.tilts.clear()
-            if self.vel_errs:
-                self.logger.record("ballbot/vel_rmse", np.sqrt(np.mean(np.square(self.vel_errs))))
-                self.vel_errs.clear()
+
+            reward_components = info['reward components'][0]
+
+            self.logger.record("ballbot/mean_action_rate", (np.mean(self.action_rates)))
+            self.action_rates.clear()
+
+            self.logger.record("ballbot/reward_linvel", (reward_components['r_lin_vel']))
+            self.logger.record("ballbot/reward_yaw", (reward_components['r_yaw']))
+            self.logger.record("ballbot/reward_tilt", (reward_components['r_tilt']))
             self.logger.record("ballbot/mean_falls", (self.falls / total_eps))
             self.logger.record("ballbot/mean_diverges", (self.diverges / total_eps))
             self.logger.record("ballbot/mean_truncated", (self.truncated / total_eps))
@@ -83,8 +85,8 @@ def main():
     run_dir = Path("runs") / args.run_name
     run_dir.mkdir(parents=True, exist_ok=True)
  
-    env = Monitor(BallbotEnv(eval_mode=False, perturbations=False, target_resampling=False, n_eval_episodes=TRAIN_PARAMS.n_eval_episodes))
-    eval_env = Monitor(BallbotEnv(eval_mode=True, perturbations=False, target_resampling=False, n_eval_episodes=TRAIN_PARAMS.n_eval_episodes))
+    env = Monitor(BallbotEnv(eval_mode=False, perturbations=False, target_resampling=False, privileged=True, n_eval_episodes=TRAIN_PARAMS.n_eval_episodes))
+    eval_env = Monitor(BallbotEnv(eval_mode=True, perturbations=False, target_resampling=False, privileged=True, n_eval_episodes=TRAIN_PARAMS.n_eval_episodes))
  
     if args.resume:
         model = SAC.load(args.resume, env=env, tensorboard_log=str(run_dir))

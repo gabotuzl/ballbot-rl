@@ -36,9 +36,10 @@ class EnvConfig:
     max_steps: ClassVar[int] = 4000             # maximum amount of steps in an episode (seconds of simulation = max_steps / poll_frequency)
     obs_clip: ClassVar[float] = 5.0             # Clipping the normalized obs 
 
-    w1: ClassVar[float] = 0.7                   # Weights for the reward computation, sum must equal to 1
-    w2: ClassVar[float] = 0.3
-    max_tilt: ClassVar[float] = np.deg2rad(35)  # maximum allowable tilt measured from the z axis in degrees
+    w1: ClassVar[float] = 0.45                   # Weights for the reward computation, sum must equal to 1
+    w2: ClassVar[float] = 0.15
+    w3: ClassVar[float] = 0.4
+    max_tilt: ClassVar[float] = np.deg2rad(35)  # maximum allowable tilt measured from the z axis 
     q_vel_sanity_limit: ClassVar[float] = 100.0 # maximum allowed speed for qvel
     acceptable_lin_vel_error: ClassVar[float] = 0.05    # Assuming the maximum desired velocity is 0.2 m/s
     acceptable_yaw_rate_error: ClassVar[float] = 0.5    # Assuming the maximum desired yaw rate is 3.14 rad/s
